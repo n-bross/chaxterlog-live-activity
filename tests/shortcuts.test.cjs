@@ -21,6 +21,7 @@ async function run(input, options = {}) {
     exports: {}, require: (name) => {
       if (name === 'scripting') return { Script, Intent }
       if (name === './automation') return {
+        readAutomationDiagnostic: () => '{"status":"failed","reason":"fixture diagnostic"}',
         arrive: async (background) => { calls.push({ action: 'arrive', background }); if (options.error) throw new Error('fixture error'); return options.result ?? { pending: true, updated: 0, notificationsScheduled: true } },
         leave: async () => { calls.push({ action: 'leave' }); return options.result ?? { pending: true, updated: 1, notificationsScheduled: true } },
       }
@@ -79,4 +80,16 @@ test('protokoll returns an export link without performing an arrival or opening 
   const h = await run('protokoll')
   assert.equal(h.calls.length, 0)
   assert.match(h.results[0], /Mein%20ChaxterLog\?zeusLog=1/)
+})
+
+test('successful background start does not tell the user to tap a notification', async () => {
+  const h = await run('ankommen', { result: { pending: true, updated: 0, activityReady: true, notificationsScheduled: true } })
+  assert.match(h.results[0], /Live Activity/)
+  assert.doesNotMatch(h.results[0], /antippen/)
+})
+
+test('diagnose returns the last background result without restarting arrival', async () => {
+  const h = await run('diagnose')
+  assert.equal(h.calls.length, 0)
+  assert.match(h.results[0], /fixture diagnostic/)
 })

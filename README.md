@@ -2,7 +2,7 @@
 
 Live Activity für Sperrbildschirm und Dynamic Island mit Undo, U15 +1 und Ü15 +1. Läuft in [Scripting](https://scriptingapp.github.io/); ZeusX mit passiver Beobachtung ist enthalten.
 
-## Einrichten und auf 1.4.0 aktualisieren
+## Einrichten und auf 1.4.1 aktualisieren
 
 1. Das vorhandene Projekt aus `https://github.com/n-bross/chaxterlog-live-activity` aktualisieren oder über den verbundenen Developer Server synchronisieren. Dasselbe Projekt weiterverwenden, damit Token und Aufzeichnungen erhalten bleiben.
 2. `index.tsx` einmal **bei entsperrtem iPhone** starten. Falls nötig, den Token aus ChaxterLog → Konto → Handy-Widget & Kurzbefehle einfügen. Er liegt nur im Schlüsselbund des Skripts. Mitteilungen und Live-Aktivitäten für Scripting erlauben.
@@ -24,15 +24,28 @@ Live Activity für Sperrbildschirm und Dynamic Island mit Undo, U15 +1 und Ü15 
 
 ### Was bei Ankommen passiert
 
-Der Hintergrund-Intent speichert die Ankunft und die Stempel-Links, aktualisiert eine bereits vorhandene Activity und plant sofort eine Mitteilung sowie Erinnerungen nach 10, 20 und 30 Minuten. Es werden keine App, Webseite oder Eingabefrage geöffnet und keine Besucher gezählt.
+Der Hintergrund-Intent speichert die Ankunft und die Stempel-Links und aktualisiert eine bereits vorhandene Activity. Fehlt die Activity, lädt er einmal die aktuellen Besucherzahlen (GET, Abbruch nach sieben Sekunden) und versucht direkt `LiveActivity.start`. Es werden keine App, Webseite oder Eingabefrage geöffnet und keine Besucher gezählt.
 
-**Eine neue Live Activity startet mit den derzeit verwendeten Scripting-APIs erst im Vordergrund.** Tippe deshalb die Ankommen-Mitteilung an und entsperre das iPhone. ChaxterLog startet mit **Einstempeln**. Eine vorhandene Activity kann bereits im Hintergrund aktualisiert werden. Die Mitteilungen verwenden den Ankommen-Link, damit auch eine fehlende Activity beim Antippen erstellt werden kann.
+**Version 1.4.1 versucht den Start ohne Antippen mit der vorhandenen App-Store-Version.** Die [offiziellen Versionshinweise](https://apps.apple.com/us/app/scripting/id6479691128) nennen seit Version 2.3.0 Live-Activity-Zugriff über „Run Script“. Daraus folgt noch keine Zusage für jeden Sperrbildschirm-Ausführungskontext. Die frühere pauschale Aussage, dass ein neuer Start immer den Vordergrund brauche, wird deshalb durch diesen direkten Versuch mit Diagnose ersetzt.
+
+Bei angenommenem Start oder erfolgreicher Aktualisierung gibt es keine zusätzliche Sofort-Mitteilung zum Öffnen; nur die Einstempel-Erinnerungen nach 10, 20 und 30 Minuten bleiben. Lehnt iOS/Scripting den Start ab oder fehlen aktuelle API-Daten, wird stattdessen die bisherige Mitteilung geplant. Diese lässt sich antippen, um ChaxterLog im Vordergrund zu starten. Der Kurzbefehl erhält den Grund als Text; eine fehlgeschlagene Aktualisierung führt nicht zum Start einer doppelten Activity.
 
 Bei bereits bestätigtem Einstempeln löst eine erneute Ankunft keine weiteren Einstempel-Erinnerungen aus. Fehler bei Mitteilungen verhindern die Zustandsänderung nicht; der Kurzbefehl gibt dann einen entsprechenden Hinweis als Text zurück.
 
 ### Was bei Verlassen passiert
 
 Nach zuvor bestätigtem Einstempeln erscheint **Ausstempeln** in der laufenden Activity und eine Mitteilung wird geplant. Ist die Activity schon beendet oder kann sie nicht aktualisiert werden, öffnet der Mitteilungs-Link trotzdem den beobachteten ZeusX-Ablauf. Ohne offene Ausstempelung wird die Activity sofort entfernt. Die laufenden Besucher-Abfragen werden beim Verlassen beendet.
+
+### Direkten Start bei gesperrtem Bildschirm prüfen
+
+1. Auf **1.4.1** aktualisieren. Scripting und die ChaxterLog-Berechtigungen einmal entsperrt prüfen; es ist zunächst kein Beta-Wechsel erforderlich.
+2. Eine vorhandene ChaxterLog-Activity wegwischen, damit tatsächlich ein neuer Start geprüft wird.
+3. Vorübergehend eine Automation **Uhrzeit** für die nächste Minute anlegen: **Sofort ausführen**, **Scripting → Run Script → ChaxterLog**, Text `ankommen`. Falls verfügbar „Show When Run“ ausschalten und „Allow Running When Locked“ einschalten. Keine Aktion zum Öffnen einer App/URL und keine Ergebnisanzeige hinzufügen.
+4. Das iPhone vor der Ausführung sperren und keine Mitteilung antippen. Prüfen, ob die Activity mit **Einstempeln** erscheint. Dieser Test löst keine ZeusX-Buchung aus.
+5. Falls sie nicht erscheint, anschließend entsperrt **Run Script → ChaxterLog** mit Text `diagnose` ausführen und das Ergebnis anzeigen/kopieren. Es enthält Zeitpunkt, Version, `started`/`updated`/`failed` und gegebenenfalls den Fehlergrund; keine Token. `started` bedeutet, dass die native API den Start angenommen hat, und beweist noch keine sichtbare Darstellung. Ein alter Diagnosezeitpunkt zeigt, dass die neue Automation den Intent nicht erreicht hat.
+6. Die vorübergehende Uhrzeit-Automation danach entfernen. Für den Alltag bleibt der Standort-Trigger bestehen.
+
+Die echten Sperrbildschirm-Berechtigungen und die native Darstellung können die Tests auf dem Entwicklungsserver nicht prüfen. Erst der Gerätetest entscheidet, ob dieser Weg auf dem iPhone ohne Antippen funktioniert. Falls er ausdrücklich abgelehnt wird, bleibt Push-to-Start aus der TestFlight-Dokumentation ein gesonderter Einrichtungsweg.
 
 ## Ein- und Ausstempeln
 
@@ -54,7 +67,7 @@ Bei einem abweichenden Projektnamen den Namen ersetzen. Die Stempelknöpfe und M
 
 Mit Scripting PRO fragt `index.tsx` alle 15 Sekunden den Stand ab. Die Activity zeigt Undo, U15 und Ü15 in den Farben der Website; ein Tipp färbt den Knopf kurz grün (Undo rot). Eine zusätzliche Zeile erscheint nur bei Fehlern.
 
-Damit iOS die Abfragen im Hintergrund nicht anhält, spielt das Skript Stille in Schleife: `AUDIO_MODE` in `config.ts` ist standardmäßig `"mix"` neben anderer Musik. `"nowPlaying"` übernimmt die Wiedergabe und kann andere Musik stoppen; `"off"` deaktiviert die Audiohilfe. Ohne PRO `BACKGROUND_POLLING` auf `false` setzen; dann aktualisieren eigene Knopf-Tipps den Stand. Die Hintergrund-Automationen selbst benötigen keine dauerhafte Audio-Wiedergabe.
+Damit iOS die Abfragen im Hintergrund nicht anhält, spielt das Skript Stille in Schleife: `AUDIO_MODE` in `config.ts` ist standardmäßig `"mix"` neben anderer Musik. `"nowPlaying"` übernimmt die Wiedergabe und kann andere Musik stoppen; `"off"` deaktiviert die Audiohilfe. Ohne PRO `BACKGROUND_POLLING` auf `false` setzen; dann aktualisieren eigene Knopf-Tipps den Stand. Die Hintergrund-Automationen selbst benötigen keine dauerhafte Audio-Wiedergabe. Ein direkt im Kurzbefehl gestarteter Lauf startet keinen 15-Sekunden-Dauerabruf: Er lädt die Zahlen einmal und endet; Zählknöpfe und Undo aktualisieren danach weiter. Die dauerhaften Abfragen beginnen erst, wenn `index.tsx` im App-Kontext läuft, etwa nach dem Öffnen des Einstempeln-Knopfs.
 
 ## ZeusX-Beobachtung und Diagnose
 
@@ -82,4 +95,4 @@ Eine Prüfung braucht keine zusätzliche Stempelung: ZeusX über ChaxterLog öff
 
 `app_intents.tsx` darf die Activity-Ansicht nicht statisch importieren, da ein Importzyklus zu doppelter Registrierung führt. Der Hintergrund-Intent lädt die Ansicht erst unmittelbar vor dem Aktualisieren einer vorhandenen Activity.
 
-Mit installiertem TypeScript: `node --test tests/*.test.cjs`. Die Tests prüfen Hintergrund-Aktionen ohne App-Öffnen, Erinnerungen bei fehlender Activity, verweigerte Mitteilungen, Zustandswechsel, bestätigte und abgebrochene Buchungsabläufe sowie passives Erfassen und Export. Es werden keine echten Stempelungen ausgelöst. Zusätzlich wurde Version 1.4.0 gegen die vom verbundenen Scripting-Gerät gelieferten Typdefinitionen geprüft. Der echte Sperrbildschirm-Ablauf muss am iPhone bestätigt werden.
+Mit installiertem TypeScript: `node --test tests/*.test.cjs`. Die Tests prüfen direkte Hintergrund-Startversuche ohne App-Öffnen, GET-Abbruch bei gestörter Verbindung, Diagnose ohne Token, Erinnerungen bei abgelehntem Start, verweigerte Mitteilungen, Zustandswechsel, bestätigte und abgebrochene Buchungsabläufe sowie passives Erfassen und Export. Es werden keine echten Stempelungen ausgelöst. Zusätzlich wurde Version 1.4.1 gegen die vom verbundenen Scripting-Gerät gelieferten Typdefinitionen geprüft. Der echte Sperrbildschirm-Ablauf muss am iPhone bestätigt werden.

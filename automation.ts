@@ -1,11 +1,15 @@
-import { LiveActivity, Notification, Script } from "scripting"
+import { AbortController, LiveActivity, Notification, Script } from "scripting"
 import {
   ACTIVITY_NAME, LAST_STATE_KEY, REMINDER_MINUTES, RUNNER_KEY, SHARED,
   clearArrival, clockInPending, clockOutPending, markArrived, withClockIn, type ChaxterState,
 } from "./config"
 
+const AUTOMATION_DIAGNOSTIC_KEY = "chaxterlog.automationDiagnostic.v1"
+export const readAutomationDiagnostic = () => Storage.get<string>(AUTOMATION_DIAGNOSTIC_KEY, SHARED) ?? "Noch keine Hintergrund-Ankunft aufgezeichnet."
+
 // These finite operations also run in the Shortcuts extension while the phone is locked.
-// No app launch, dialog, network request, polling or LiveActivity.start belongs here.
+// No app launch, dialog or long-running polling belongs here. Arrival may fetch today's
+// totals and attempt a direct start; the native intent host decides whether iOS permits it.
 export async function updateRunning(state: ChaxterState) {
   const running = (await LiveActivity.getAllActivities()).filter(({ state }) => state === "active" || state === "stale")
   if (running.length === 0) return 0
@@ -48,12 +52,41 @@ async function notify(title: string, body: string, url: string, minutes?: number
   }
 }
 
+async function startMissingActivity() {
+  try {
+    // A failed update is not evidence that the activity disappeared.
+    const running = await LiveActivity.getAllActivities()
+    if (running.some(({ state }) => state === "active" || state === "stale")) {
+      return { started: false, reason: "Vorhandene Live Activity konnte nicht aktualisiert werden." }
+    }
+    const { callApi } = await import("./api")
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 7000)
+    let first
+    try { first = await callApi("/today", "GET", undefined, controller.signal) }
+    finally { clearTimeout(timeout) }
+    if (!first.ok) return { started: false, reason: first.message }
+    const { ChaxterActivity } = await import("./live_activity")
+    const started = await ChaxterActivity().start(withClockIn(first.state))
+    if (started) Storage.set(LAST_STATE_KEY, first.state, SHARED)
+    return { started, reason: started ? "" : "iOS/Scripting hat den direkten Start abgelehnt." }
+  } catch (error) {
+    return { started: false, reason: String(error) }
+  }
+}
+
 export async function arrive(background = false) {
   markArrived(
     Script.createRunSingleURLScheme(Script.name, { clockIn: "1" }),
     Script.createRunSingleURLScheme(Script.name, { clockOut: "1" }),
   )
   const updated = await updateLastState()
+  const start = background && updated === 0 ? await startMissingActivity() : { started: false, reason: "" }
+  const activityReady = updated > 0 || start.started
+  if (background) Storage.set(AUTOMATION_DIAGNOSTIC_KEY, JSON.stringify({
+    version: "1.4.1", at: new Date().toISOString(),
+    status: updated > 0 ? "updated" : start.started ? "started" : "failed", reason: start.reason,
+  }), SHARED)
   await clearReminders()
   const pending = clockInPending()
   let notificationsScheduled = true
@@ -61,7 +94,7 @@ export async function arrive(background = false) {
     // A notification tap can enter the foreground and start a missing activity. Linking directly
     // to clockIn would open ZeusX but leave the user without an activity afterwards.
     const link = Script.createRunSingleURLScheme(Script.name, { arrive: "1" })
-    if (background) notificationsScheduled = await notify(
+    if (background && !activityReady) notificationsScheduled = await notify(
       "Einstempeln nicht vergessen", "Tippen, um ChaxterLog zu öffnen und die Live Activity zu starten.", link,
     )
     for (const minutes of REMINDER_MINUTES) {
@@ -69,7 +102,7 @@ export async function arrive(background = false) {
       notificationsScheduled = scheduled && notificationsScheduled
     }
   }
-  return { pending, updated, notificationsScheduled }
+  return { pending, updated, activityReady, startError: start.reason, notificationsScheduled }
 }
 
 export async function leave() {

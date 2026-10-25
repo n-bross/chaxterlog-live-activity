@@ -181,6 +181,6 @@ async function keepPolling(
 
 main().catch(async (error) => {
   const message = String(error)
-  Storage.set(DEBUG_KEY, `ChaxterLog 1.4.0: ${message}`, SHARED)
-  await Dialog.alert({ title: "ChaxterLog konnte nicht fortfahren", message: `Version 1.4.0\n${message}` })
+  Storage.set(DEBUG_KEY, `ChaxterLog 1.4.1: ${message}`, SHARED)
+  await Dialog.alert({ title: "ChaxterLog konnte nicht fortfahren", message: `Version 1.4.1\n${message}` })
 }).finally(() => Script.exit())
