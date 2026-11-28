@@ -5,8 +5,12 @@ const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const ts = require('typescript')
 
+const config = { ZEUS_LOG_PARAM: 'zeusLog' }
+
 async function run(input, options = {}) {
-  const calls = [], results = []
+  // Every attempt to open an app or show a dialog is recorded, even if the code under test
+  // catches the stub's error, so the locked-phone guarantee does not depend on the message.
+  const calls = [], results = [], foreground = []
   const Script = {
     name: 'Mein ChaxterLog',
     createRunSingleURLScheme: (name, params) => 'scripting://run_single/' + encodeURIComponent(name) + '?' + new URLSearchParams(params),
@@ -20,22 +24,27 @@ async function run(input, options = {}) {
   const context = vm.createContext({
     exports: {}, require: (name) => {
       if (name === 'scripting') return { Script, Intent }
+      if (name === './config') return config
       if (name === './automation') return {
         readAutomationDiagnostic: () => '{"status":"failed","reason":"fixture diagnostic"}',
-        arrive: async (background) => { calls.push({ action: 'arrive', background }); if (options.error) throw new Error('fixture error'); return options.result ?? { pending: true, updated: 0, notificationsScheduled: true } },
+        arrive: async (background) => { calls.push({ action: 'arrive', background }); if (options.error) throw new Error('fixture error'); return options.result ?? { pending: true, updated: 0, launchNotificationScheduled: true, remindersScheduled: true, notificationsScheduled: true } },
         leave: async () => { calls.push({ action: 'leave' }); return options.result ?? { pending: true, updated: 1, notificationsScheduled: true } },
       }
       throw new Error('Unexpected import: ' + name)
     },
     // Opening an app or showing a dialog is the failure on a locked phone.
-    Safari: { openURL: async () => { throw new Error('Must not open the foreground app') } },
-    Dialog: { alert: async () => { throw new Error('Must not prompt to unlock') } },
+    Safari: { openURL: async (url) => { foreground.push({ kind: 'openURL', url }); throw new Error('Must not open the foreground app') } },
+    Dialog: { alert: async (options) => { foreground.push({ kind: 'alert', options }); throw new Error('Must not prompt to unlock') } },
   })
   const source = ts.transpileModule(readFileSync(join(__dirname, '../intent.tsx'), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText.replace(/\nrun\(\);?\s*$/, '\nglobalThis.done = run();')
+  assert.match(source, /globalThis\.done = run\(\);/, 'the harness must capture the entry point promise')
   vm.runInContext(source, context)
+  assert.equal(typeof context.done?.then, 'function')
   await context.done
+  assert.deepEqual(foreground, [], 'background shortcuts must never open an app or show a dialog')
+  assert.equal(results.length, 1)
   return { calls, results }
 }
 
@@ -49,8 +58,8 @@ test('empty shortcut input handles arrival in the background without opening an 
 for (const input of ['gehen', 'leave', 'Departure', 'Verlassen']) {
   test(`${input} handles departure without opening an app`, async () => {
     const h = await run(input)
-    assert.equal(h.calls[0].action, 'leave')
-    assert.match(h.results[0], /Ausstempeln/)
+    assert.deepEqual(h.calls, [{ action: 'leave' }])
+    assert.match(h.results[0], /Ausstempeln vorgemerkt/)
   })
 }
 
@@ -60,9 +69,21 @@ test('text array input also handles departure', async () => {
 })
 
 test('denied notifications report missing reminder permission', async () => {
-  const h = await run('ankommen', { result: { pending: true, updated: 0, notificationsScheduled: false } })
+  const h = await run('ankommen', { result: { pending: true, updated: 0, launchNotificationScheduled: false, remindersScheduled: false, notificationsScheduled: false } })
   assert.match(h.results[0], /Mitteilungen.*erlauben/)
-  assert.doesNotMatch(h.results[0], /Mitteilung geplant/)
+  assert.doesNotMatch(h.results[0], /Mitteilung antippen/)
+})
+
+test('a failed later reminder does not claim that notifications are denied when the launch notification was scheduled', async () => {
+  const h = await run('ankommen', { result: { pending: true, updated: 0, launchNotificationScheduled: true, remindersScheduled: false, notificationsScheduled: false } })
+  assert.match(h.results[0], /Mitteilung antippen/)
+  assert.doesNotMatch(h.results[0], /erlauben/)
+})
+
+test('departure without a pending clock-out reports that nothing is open', async () => {
+  const h = await run('gehen', { result: { pending: false, updated: 0, notificationsScheduled: true } })
+  assert.deepEqual(h.calls, [{ action: 'leave' }])
+  assert.match(h.results[0], /keine offene Ausstempelung/)
 })
 
 test('background errors return a diagnostic without an unlock prompt', async () => {

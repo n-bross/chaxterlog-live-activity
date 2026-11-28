@@ -2,6 +2,8 @@
 // Scripting re-runs an entry file it reaches through an import cycle, and a second
 // LiveActivity.register call with the same name throws.
 
+// Keep in sync with script.json; tests/version.test.cjs fails when they differ.
+export const VERSION = "1.4.1"
 export const BASE_URL = "https://chaxterlog.jufo-grafing.de/api/v1"
 export const ACTIVITY_NAME = "ChaxterLogActivity"
 // Polling in the background needs Scripting PRO (BackgroundKeeper); without it Scripting shows an
@@ -26,8 +28,13 @@ export const AUDIO_MODE: "mix" | "nowPlaying" | "off" = "mix"
 // minutes. After clocking in only the three counters remain; leaving reveals "Ausstempeln".
 // Both buttons open the observed ZeusX page inside ChaxterLog; the user stamps there manually.
 export const CLOCK_IN_URL = "https://zeiterfassung.grafing.de/ZeusX/content/workspace.aspx?id=ac6ee697-ebcd-4323-9acb-cafb0303a9ff"
+// The only origin the embedded WebView may load and the observer scripts accept.
+export const ZEUS_ORIGIN = CLOCK_IN_URL.match(/^https:\/\/[^/?#]+/)?.[0] ?? ""
+// Query parameter of the link that copies the ZeusX recording (shortcut output and index.tsx).
+export const ZEUS_LOG_PARAM = "zeusLog"
 export const REMINDER_MINUTES = [10, 20, 30]
 const ARRIVED_KEY = "chaxterlog.arrivedOn"
+const ARRIVED_AT_KEY = "chaxterlog.arrivedAt"
 const CLOCKED_IN_KEY = "chaxterlog.clockedInOn"
 const CLOCKED_OUT_KEY = "chaxterlog.clockedOutOn"
 const CLOCK_IN_LINK_KEY = "chaxterlog.clockInLink"
@@ -61,32 +68,49 @@ const pad = (value: number) => String(value).padStart(2, "0")
 export const clock = (date: Date) => `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 
 // Days are the phone's calendar days, so the clock-in button starts fresh every morning.
-export const today = () => {
-  const now = new Date()
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+const dayOf = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+export const today = () => dayOf(new Date())
+const yesterday = () => {
+  const date = new Date()
+  date.setDate(date.getDate() - 1)
+  return dayOf(date)
+}
+// A clock-in stays open until it is clocked out, also across midnight (late events). Only a
+// clock-in from today or yesterday counts, so a forgotten clock-out does not linger for days.
+// Days are "YYYY-MM-DD", so string order is date order.
+const shiftOpen = () => {
+  const clockedIn = Storage.get<string>(CLOCKED_IN_KEY, SHARED) ?? ""
+  if (clockedIn !== today() && clockedIn !== yesterday()) return false
+  return (Storage.get<string>(CLOCKED_OUT_KEY, SHARED) ?? "") < clockedIn
 }
 export const markArrived = (clockInLink: string, clockOutLink: string) => {
   // A new visit after clock-out starts with a fresh reminder, even on the same day.
-  const stillClockedIn = Storage.get<string>(CLOCKED_IN_KEY, SHARED) === today()
-    && Storage.get<string>(CLOCKED_OUT_KEY, SHARED) !== today()
-  if (Storage.get<string>(ARRIVED_KEY, SHARED) !== today() && !stillClockedIn) {
-    Storage.set(CLOCKED_IN_KEY, "", SHARED)
-    Storage.set(CLOCKED_OUT_KEY, "", SHARED)
+  if (Storage.get<string>(ARRIVED_KEY, SHARED) !== today()) {
+    if (!shiftOpen()) {
+      Storage.set(CLOCKED_IN_KEY, "", SHARED)
+      Storage.set(CLOCKED_OUT_KEY, "", SHARED)
+    }
+    Storage.set(ARRIVED_AT_KEY, new Date().toISOString(), SHARED)
+  } else if (!Storage.get<string>(ARRIVED_AT_KEY, SHARED)) {
+    Storage.set(ARRIVED_AT_KEY, new Date().toISOString(), SHARED)
   }
   Storage.set(ARRIVED_KEY, today(), SHARED)
   Storage.set(CLOCK_IN_LINK_KEY, clockInLink, SHARED)
   Storage.set(CLOCK_OUT_LINK_KEY, clockOutLink, SHARED)
 }
+// When this visit began; repeated arrivals during the same visit keep the first time.
+export const arrivedAt = () => {
+  const at = Date.parse(Storage.get<string>(ARRIVED_AT_KEY, SHARED) ?? "")
+  return Number.isFinite(at) ? at : Date.now()
+}
 export const markClockedIn = () => Storage.set(CLOCKED_IN_KEY, today(), SHARED)
 export const markClockedOut = () => Storage.set(CLOCKED_OUT_KEY, today(), SHARED)
 export const clearArrival = () => Storage.set(ARRIVED_KEY, "", SHARED)
-// Whether an arrival link has ever run on this phone, i.e. the automation works.
-export const hasArrivedBefore = () => Storage.get<string>(ARRIVED_KEY, SHARED) != null
 export const arrivedToday = () => Storage.get<string>(ARRIVED_KEY, SHARED) === today()
-// The button shows from today's arrival until today's clock-in.
-export const clockInPending = () => Storage.get<string>(ARRIVED_KEY, SHARED) === today() && Storage.get<string>(CLOCKED_IN_KEY, SHARED) !== today()
-// The clock-out button shows from today's clock-in until today's clock-out.
-export const clockOutPending = () => Storage.get<string>(CLOCKED_IN_KEY, SHARED) === today() && Storage.get<string>(CLOCKED_OUT_KEY, SHARED) !== today()
+// The button shows from today's arrival until clock-in.
+export const clockInPending = () => arrivedToday() && !shiftOpen() && Storage.get<string>(CLOCKED_IN_KEY, SHARED) !== today()
+// The clock-out button shows from clock-in until clock-out.
+export const clockOutPending = shiftOpen
 export const clockOutLink = () => Storage.get<string>(CLOCK_OUT_LINK_KEY, SHARED) ?? ""
 export const withClockIn = (state: ChaxterState): ChaxterState => ({
   ...state,

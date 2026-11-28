@@ -46,7 +46,7 @@ function CountButton({ label, value, group, flash, height }: { label: string; va
 
 function UndoButton({ flash, size }: { flash: boolean; size: number }) {
   return (
-    <Button intent={UndoIntent(undefined)} buttonStyle="plain">
+    <Button intent={UndoIntent(undefined)} buttonStyle="plain" accessibilityLabel="Letzte Zählung rückgängig machen">
       <Image systemName="arrow.uturn.backward" font={size / 3} fontWeight="semibold" foregroundStyle="white" frame={{ width: size, height: size }} background={{ style: flash ? MINUS : CONTROL, shape: "circle" }} />
     </Button>
   )
@@ -62,8 +62,8 @@ function Buttons({ state, height }: { state: ChaxterState; height: number }) {
   )
 }
 
-// Shown from arriving at work until it is tapped; the link opens Scripting, which marks the day as
-// clocked in and opens the time tracking login.
+// Shown from arriving at work until clock-in is confirmed. The link opens the ZeusX flow in Scripting;
+// the day is marked as clocked in only after the user confirms the booking there. Backing out keeps it.
 function ClockInButton({ url, height }: { url: string; height: number }) {
   return (
     <Link url={url}>
@@ -88,9 +88,12 @@ function ClockOutButton({ url, height }: { url: string; height: number }) {
 }
 
 // A plain function, not a component, so "no button" is a null child rather than an empty view.
-const clockButton = (state: ChaxterState, large: boolean) =>
-  state.clockIn ? <ClockInButton url={state.clockIn} height={large ? 44 : 40} />
-    : state.clockOut ? <ClockOutButton url={state.clockOut} height={large ? 34 : 32} /> : null
+// Clock-in takes priority over clock-out.
+function clockButton(state: ChaxterState, large: boolean) {
+  if (state.clockIn) return <ClockInButton url={state.clockIn} height={large ? 44 : 40} />
+  if (state.clockOut) return <ClockOutButton url={state.clockOut} height={large ? 34 : 32} />
+  return null
+}
 
 // Only errors get a line; when everything works the activity is just the three buttons.
 function ErrorLine({ message }: { message: string }) {
@@ -101,11 +104,12 @@ function ErrorLine({ message }: { message: string }) {
   )
 }
 
-function Content({ state }: { state: ChaxterState }) {
+// Clock button, counters and error line, shared by the Lock Screen and the expanded Dynamic Island.
+function Layout({ state, large }: { state: ChaxterState; large: boolean }) {
   return (
-    <VStack spacing={8} padding={12} activityBackgroundTint={{ light: "clear", dark: "clear" }}>
-      {clockButton(state, true)}
-      <Buttons state={state} height={60} />
+    <VStack spacing={large ? 8 : 6} {...(large ? { padding: 12, activityBackgroundTint: { light: "clear", dark: "clear" } } : {})}>
+      {clockButton(state, large)}
+      <Buttons state={state} height={large ? 60 : 52} />
       {state.message ? <ErrorLine message={state.message} /> : null}
     </VStack>
   )
@@ -113,17 +117,13 @@ function Content({ state }: { state: ChaxterState }) {
 
 const builder: LiveActivityUIBuilder<ChaxterState> = (state) => (
   <LiveActivityUI
-    content={<Content state={state} />}
+    content={<Layout state={state} large />}
     compactLeading={<Text font={12} fontWeight="bold" foregroundStyle={state.flash === "u15" ? SUCCESS : undefined} contentTransition="numericText">{`U ${state.u15}`}</Text>}
     compactTrailing={<Text font={12} fontWeight="bold" foregroundStyle={state.flash === "o15" ? SUCCESS : undefined} contentTransition="numericText">{`Ü ${state.o15}`}</Text>}
     minimal={<Text font={12} fontWeight="bold">{String(state.total)}</Text>}
   >
     <LiveActivityUIExpandedBottom>
-      <VStack spacing={6}>
-        {clockButton(state, false)}
-        <Buttons state={state} height={52} />
-        {state.message ? <ErrorLine message={state.message} /> : null}
-      </VStack>
+      <Layout state={state} large={false} />
     </LiveActivityUIExpandedBottom>
   </LiveActivityUI>
 )

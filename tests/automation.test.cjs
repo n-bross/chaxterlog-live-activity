@@ -8,30 +8,60 @@ const compile = (name) => ts.transpileModule(readFileSync(join(__dirname, '..', 
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
 
-function harness({ active = false, notificationFailure, updateFails = false, endFails = false, startAllowed = false, fetchHangs = false } = {}) {
-  const values = new Map(), notices = [], updates = [], ends = [], starts = [], requests = []
-  let builderLoads = 0, cleanups = 0
+// A fixed local time (well away from midnight) that the tests advance explicitly.
+const NOON = new Date(2026, 10, 28, 12, 0, 0).getTime()
+function fixedClock(start = NOON) {
+  let now = start
+  class FixedDate extends Date {
+    constructor(...args) { if (args.length) super(...args); else super(now) }
+    static now() { return now }
+  }
+  return { Date: FixedDate, advance: (ms) => { now += ms } }
+}
+
+const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
+
+function harness({
+  active = false, notificationFailure, updateFails = false, endFails = false, startAllowed = false, fetchHangs = false,
+  startError, fetchResponse, onFetch, activities, failingIds = [],
+} = {}) {
+  // Shared storage is what the app, the Live Activity and the Shortcuts intent all see; local
+  // storage is per host. Production code must use the shared one for every key here.
+  const shared = new Map(), local = new Map(), notices = [], updates = [], ends = [], starts = [], requests = [], timers = []
+  const clock = fixedClock()
+  let builderLoads = 0, cleanups = 0, activityRunning = active
   const context = vm.createContext({
-    exports: {}, console: { log() {} },
-    Storage: { get: (key) => values.get(key), set: (key, value) => values.set(key, value) },
-    Keychain: { get: () => "fixture-token" },
-    setTimeout: fetchHangs ? (callback) => { queueMicrotask(callback); return 0 } : setTimeout, clearTimeout,
-    fetch: async (url, options) => { requests.push({ url, ...options });
+    exports: {}, console: { log() {} }, Date: clock.Date,
+    Storage: {
+      get: (key, options) => (options?.shared ? shared : local).get(key),
+      set: (key, value, options) => (options?.shared ? shared : local).set(key, value),
+    },
+    Keychain: { get: () => 'chx_' + 'a'.repeat(64) },
+    // Timers only run when a test fires them, so deadlines are checked by value, not by waiting.
+    setTimeout: (callback, ms) => { const timer = { callback, ms, cleared: false }; timers.push(timer); return timer },
+    clearTimeout: (timer) => { if (timer) timer.cleared = true },
+    fetch: async (url, options) => { requests.push({ url, ...options })
+      if (onFetch) await onFetch()
       if (fetchHangs) return new Promise((_, reject) => {
         if (options.signal?.aborted) reject(new Error('aborted'))
         else options.signal?.addEventListener('abort', () => reject(new Error('aborted')))
       })
-      return { ok: true, json: async () => ({ u15: 11, o15: 12, total: 23 }) } },
+      return fetchResponse ?? { ok: true, status: 200, json: async () => ({ u15: 11, o15: 12, total: 23 }) } },
     TimeIntervalNotificationTrigger: class { constructor(options) { Object.assign(this, options) } },
   })
   const load = (file) => vm.runInContext('(function(exports, require) {' + compile(file) + '; return exports; })', context)({}, context.require)
   const config = load('config.ts')
   const last = { u15: 7, o15: 8, total: 15, changedAt: '', refreshedAt: '', message: '', flash: '' }
-  values.set(config.LAST_STATE_KEY, last)
-  values.set(config.RUNNER_KEY, 'polling-run')
+  shared.set(config.LAST_STATE_KEY, last)
+  shared.set(config.RUNNER_KEY, 'polling-run')
   context.require = (name) => {
     if (name === './config') return config
-    if (name === './live_activity') { builderLoads++; return { ChaxterActivity: () => ({ start: async (state) => { starts.push(state); return startAllowed } }) } }
+    if (name === './live_activity') { builderLoads++; return { ChaxterActivity: () => ({ start: async (state) => {
+      starts.push(state)
+      if (startError) throw new Error(startError)
+      if (startAllowed) activityRunning = true
+      return startAllowed
+    } }) } }
     if (name === './api') return load('api.ts')
     if (name !== 'scripting') throw new Error('Unexpected background import: ' + name)
     return {
@@ -43,14 +73,17 @@ function harness({ active = false, notificationFailure, updateFails = false, end
         schedule: async (options) => { notices.push(options); if (notificationFailure === 'throw') throw new Error('permission denied'); return notificationFailure !== 'false' },
       },
       LiveActivity: {
-        getAllActivities: async () => active ? [{ id: 'activity', state: 'active' }] : [],
-        from: async () => ({ update: async (state) => { updates.push(state); if (updateFails) throw new Error('update unavailable'); return true } }),
-        endAllActivities: async (options) => { ends.push(options); if (endFails) throw new Error('activity unavailable'); return true },
+        getAllActivities: async () => activities ?? (activityRunning ? [{ id: 'activity', state: 'active' }] : []),
+        from: async (id) => ({ update: async (state) => { updates.push(state); if (updateFails || failingIds.includes(id)) throw new Error('update unavailable'); return true } }),
+        endAllActivities: async (options) => { ends.push(options); if (endFails) throw new Error('activity unavailable'); activityRunning = false; return true },
       },
     }
   }
   const automation = load('automation.ts')
-  return { automation, config, values, notices, updates, ends, starts, requests, builderLoads: () => builderLoads, cleanups: () => cleanups }
+  return {
+    automation, config, values: shared, local, notices, updates, ends, starts, requests, timers, clock,
+    builderLoads: () => builderLoads, cleanups: () => cleanups, setActive: (value) => { activityRunning = value },
+  }
 }
 
 test('a rejected background start keeps clock-in pending and immediately offers the fallback notification', async () => {
@@ -60,6 +93,7 @@ test('a rejected background start keeps clock-in pending and immediately offers 
   assert.equal(result.pending, true)
   assert.equal(result.updated, 0)
   assert.equal(result.notificationsScheduled, true)
+  assert.equal(result.launchNotificationScheduled, true)
   assert.equal(h.builderLoads(), 1)
   assert.equal(h.notices.length, 4)
   assert.equal(h.notices[0].trigger, undefined)
@@ -67,6 +101,7 @@ test('a rejected background start keeps clock-in pending and immediately offers 
   assert.deepEqual(h.notices.slice(1).map(n => n.trigger.timeInterval), [600, 1200, 1800])
   assert.ok(h.notices.every(n => /arrive=1/.test(n.tapAction.url)), 'reminders must also allow creating a missing activity')
   assert.equal(h.values.get(h.config.RUNNER_KEY), 'polling-run')
+  assert.equal(h.local.size, 0, 'all state must live in shared storage')
 })
 
 test('background arrival can update an already running activity', async () => {
@@ -140,6 +175,47 @@ test('repeated arrival after clock-in does not create a second clock-in reminder
   assert.equal(h.updates.at(-1).clockIn, '')
 })
 
+test('tapping a reminder schedules only the remaining reminders of the same visit', async () => {
+  const h = harness({ active: true })
+  await h.automation.arrive(true)
+  h.clock.advance(12 * 60 * 1000)
+  h.notices.length = 0
+  await h.automation.arrive()
+  assert.deepEqual(h.notices.map(n => n.trigger.timeInterval), [8 * 60, 18 * 60])
+  assert.deepEqual(h.notices.map(n => n.body.match(/seit (\d+)/)[1]), ['20', '30'])
+  h.clock.advance(20 * 60 * 1000)
+  h.notices.length = 0
+  await h.automation.arrive()
+  assert.equal(h.notices.length, 0, 'after the last deadline no reminder is postponed again')
+})
+
+test('a shift that started before midnight is still open for departure after midnight', async () => {
+  const h = harness({ active: true })
+  h.clock.advance(11 * 60 * 60 * 1000) // 23:00
+  await h.automation.arrive(true)
+  h.config.markClockedIn()
+  h.clock.advance(2 * 60 * 60 * 1000) // 01:00 the next day
+  assert.equal(h.config.clockOutPending(), true)
+  // Arriving again after midnight must neither erase the open shift nor ask for a new clock-in.
+  await h.automation.arrive(true)
+  assert.equal(h.config.clockOutPending(), true)
+  assert.equal(h.config.clockInPending(), false)
+  h.notices.length = 0
+  const result = await h.automation.leave()
+  assert.equal(result.pending, true)
+  assert.equal(h.ends.length, 0)
+  assert.match(h.notices[0].tapAction.url, /clockOut=1/)
+  h.config.markClockedOut()
+  assert.equal(h.config.clockOutPending(), false)
+})
+
+test('a forgotten clock-out does not stay pending for days', () => {
+  const h = harness()
+  h.config.markClockedIn()
+  h.clock.advance(2 * 24 * 60 * 60 * 1000)
+  assert.equal(h.config.clockOutPending(), false)
+})
+
 // A failed system API must not leave the old arrival reminders scheduled after departure.
 test('departure clears arrival reminders even when ending an activity throws', async () => {
   const h = harness({ endFails: true })
@@ -160,6 +236,8 @@ test('arrival starts a missing activity directly through the background intent w
   assert.match(h.requests[0].url, /\/today$/)
   assert.equal(h.notices.length, 3, 'only delayed stamping reminders remain; no tap is needed to start')
   assert.ok(h.notices.every(notice => notice.trigger))
+  assert.equal(h.timers.length, 1)
+  assert.equal(h.timers[0].cleared, true, 'the read deadline must be cancelled once the request finishes')
 })
 
 test('a failed update of an existing activity never creates a duplicate activity', async () => {
@@ -171,10 +249,34 @@ test('a failed update of an existing activity never creates a duplicate activity
   assert.equal(h.notices.length, 4)
 })
 
-test('a stalled read request is aborted so arrival can still schedule its fallback', async () => {
+test('departure during the read request prevents a stale arrival from starting an activity', async () => {
+  let h
+  h = harness({ startAllowed: true, onFetch: () => h.automation.leave() })
+  const result = await h.automation.arrive(true)
+  assert.equal(h.starts.length, 0)
+  assert.equal(result.activityReady, false)
+  assert.equal(result.pending, false)
+  assert.equal(h.notices.length, 0, 'the older arrival must not schedule clock-in reminders after departure')
+})
+
+test('another run starting the activity during the read request prevents a duplicate start', async () => {
+  let h
+  h = harness({ startAllowed: true, onFetch: () => h.setActive(true) })
+  const result = await h.automation.arrive(true)
+  assert.equal(h.starts.length, 0)
+  assert.match(result.startError, /inzwischen/)
+})
+
+test('a stalled read request is aborted at the seven second deadline so arrival can still schedule its fallback', async () => {
   const h = harness({ fetchHangs: true })
-  const result = await Promise.race([h.automation.arrive(true), new Promise(resolve => setTimeout(resolve, 250))])
-  assert.ok(result, 'the background shortcut must finish even if the network stalls')
+  let result
+  const arrival = h.automation.arrive(true).then(value => { result = value })
+  await flush()
+  assert.equal(result, undefined, 'arrival waits for the request until the deadline')
+  assert.equal(h.timers.length, 1)
+  assert.equal(h.timers[0].ms, 7000)
+  h.timers[0].callback()
+  await arrival
   assert.equal(h.requests[0].signal.aborted, true)
   assert.equal(h.starts.length, 0)
   assert.equal(result.activityReady, false)
@@ -187,8 +289,29 @@ test('the background start outcome remains readable without opening the app or e
   const diagnostic = h.automation.readAutomationDiagnostic()
   const data = JSON.parse(diagnostic)
   assert.equal(data.status, 'failed')
-  assert.equal(data.version, '1.4.1')
+  assert.equal(data.version, h.config.VERSION)
   assert.match(data.reason, /abgelehnt/)
   assert.ok(data.at)
-  assert.doesNotMatch(diagnostic, /fixture-token|Authorization|Bearer/)
+  assert.doesNotMatch(diagnostic, /chx_|Authorization|Bearer/)
+})
+
+const SECRET = 'chx_' + 'a'.repeat(64)
+for (const [name, options] of [
+  ['API error body', { fetchResponse: { ok: false, status: 500, json: async () => ({ error: `boom Bearer ${SECRET}` }) } }],
+  ['native start exception', { startError: `native failure ${SECRET} Authorization: Bearer ${SECRET}` }],
+]) {
+  test(`a ${name} containing the token is redacted from the stored diagnostic and shortcut result`, async () => {
+    const h = harness(options)
+    const result = await h.automation.arrive(true)
+    const diagnostic = h.automation.readAutomationDiagnostic()
+    assert.ok(JSON.parse(diagnostic).reason.length > 0)
+    assert.equal(diagnostic.includes(SECRET), false)
+    assert.equal(result.startError.includes(SECRET), false)
+  })
+}
+
+test('one failing activity does not hide successful updates of the others', async () => {
+  const h = harness({ activities: [{ id: 'a', state: 'active' }, { id: 'b', state: 'active' }], failingIds: ['a'] })
+  assert.equal(await h.automation.updateRunning(h.values.get(h.config.LAST_STATE_KEY)), 1)
+  assert.equal(h.updates.length, 2, 'both activities must be attempted')
 })
