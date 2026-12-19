@@ -2,7 +2,7 @@
 
 Live Activity für Sperrbildschirm und Dynamic Island mit Undo, U15 +1 und Ü15 +1. Läuft in [Scripting](https://scriptingapp.github.io/); ZeusX mit passiver Beobachtung ist enthalten.
 
-## Einrichten und auf 1.4.1 aktualisieren
+## Einrichten und auf 1.5.0 aktualisieren
 
 1. Das vorhandene Projekt aus `https://github.com/n-bross/chaxterlog-live-activity` aktualisieren oder über den verbundenen Developer Server synchronisieren. Dasselbe Projekt weiterverwenden, damit Token und Aufzeichnungen erhalten bleiben.
 2. `index.tsx` einmal **bei entsperrtem iPhone** starten. Falls nötig, den Token aus ChaxterLog → Konto → Handy-Widget & Kurzbefehle einfügen. Er liegt nur im Schlüsselbund des Skripts. Mitteilungen und Live-Aktivitäten für Scripting erlauben.
@@ -16,6 +16,24 @@ Live Activity für Sperrbildschirm und Dynamic Island mit Undo, U15 +1 und Ü15 
 |---|---|---|---|
 | Ankommen / Arrive | Scripting: Run Script | ChaxterLog | `ankommen` (oder keine Eingabe) |
 | Verlassen / Departure | Scripting: Run Script | ChaxterLog | `gehen` |
+| optional: Uhrzeit Fr 18:15 und Sa 16:15 | Scripting: Run Script | ChaxterLog | `erinnern` |
+
+**Auslöser prüfen:** Die Ankommen-Automation braucht **„Wenn ich ankomme“**, die Verlassen-Automation **„Wenn ich gehe“**. Steht bei beiden „Wenn ich gehe“, läuft beim Weggehen beides gleichzeitig und beim Ankommen nichts.
+
+### Übliche Arbeitszeiten (ab 1.5.0)
+
+Ortsauslöser kommen manchmal zu spät, zu früh oder ganz falsch, z. B. wenn das GPS im Gebäude springt. Deshalb prüft das Skript bei `ankommen` und `gehen` die üblichen Zeiten aus `SHIFTS` in `config.ts`:
+
+| Tag | Ankommen wird angenommen | „Gehen“ zählt sofort ab |
+|---|---|---|
+| Freitag | 15:30–23:30 | 19:30 |
+| Samstag | 15:30–23:30 | 19:30 |
+
+- **Ankommen außerhalb dieser Zeiten** (anderer Tag, mitten in der Nacht): Es wird nichts gestartet, nur eine Mitteilung „Bist du in der Arbeit?“ geschickt. Antippen startet ChaxterLog trotzdem.
+- **Gehen vor 19:30** während eines Besuchs: Die Live Activity bleibt. Nach `LEAVE_CONFIRM_MINUTES` (10 Minuten) fragt eine Mitteilung „Schon Feierabend?“. Antippen beendet den Besuch. Kommst du vorher zurück, löscht die neue Ankunft die Frage.
+- **Gehen ab 19:30** oder ohne laufenden Besuch: wie bisher sofort.
+- **`erinnern`** per Uhrzeit-Automation ist eine Rückfallebene, falls der Ortsauslöser gar nicht feuert: Ohne erfasste Ankunft kommt „Schon in der Arbeit?“, sonst passiert nichts.
+- Das Skript von Hand starten funktioniert immer, auch an anderen Tagen.
 
 - In Scripting beim Projekttitel → **Intent Settings** die Eingabe **Text** erlauben.
 - Für die Automation **Sofort ausführen / Run Immediately** wählen, falls diese Option angezeigt wird. Falls verfügbar, in den Details unter **Datenschutz → Ausführen im gesperrten Zustand erlauben / Allow Running When Locked** aktivieren. Die Oberfläche unterscheidet sich nach iOS-Version.

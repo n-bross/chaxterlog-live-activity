@@ -3,7 +3,7 @@
 // LiveActivity.register call with the same name throws.
 
 // Keep in sync with script.json; tests/version.test.cjs fails when they differ.
-export const VERSION = "1.4.1"
+export const VERSION = "1.5.0"
 export const BASE_URL = "https://chaxterlog.jufo-grafing.de/api/v1"
 export const ACTIVITY_NAME = "ChaxterLogActivity"
 // Polling in the background needs Scripting PRO (BackgroundKeeper); without it Scripting shows an
@@ -33,6 +33,30 @@ export const ZEUS_ORIGIN = CLOCK_IN_URL.match(/^https:\/\/[^/?#]+/)?.[0] ?? ""
 // Query parameter of the link that copies the ZeusX recording (shortcut output and index.tsx).
 export const ZEUS_LOG_PARAM = "zeusLog"
 export const REMINDER_MINUTES = [10, 20, 30]
+
+// Usual working hours, by weekday (0 = Sunday … 6 = Saturday), local "HH:MM". The location
+// automations only act on their own inside these windows:
+// - from … until: arrivals start the activity; outside, a notification only asks.
+// - before leaveFrom: a departure is treated as tentative (GPS drift, a short errand) and only
+//   asks after LEAVE_CONFIRM_MINUTES; arriving again in the meantime cancels the question.
+// Starting the script by hand always works, also on other days.
+export const SHIFTS: Record<number, { from: string; leaveFrom: string; until: string }> = {
+  5: { from: "15:30", leaveFrom: "19:30", until: "23:30" }, // Freitag: Beginn 16–18 Uhr, Ende 20–22 Uhr
+  6: { from: "15:30", leaveFrom: "19:30", until: "23:30" }, // Samstag: Beginn 16 Uhr, Ende 20–22 Uhr
+}
+export const LEAVE_CONFIRM_MINUTES = 10
+const minutesOf = (hhmm: string) => {
+  const [hours, minutes] = hhmm.split(":").map(Number)
+  return hours * 60 + minutes
+}
+// "off": no usual shift at this time; "early": in a shift, before the usual end; "late": usual end window.
+export function shiftPhase(date = new Date()): "off" | "early" | "late" {
+  const shift = SHIFTS[date.getDay()]
+  if (!shift) return "off"
+  const now = date.getHours() * 60 + date.getMinutes()
+  if (now < minutesOf(shift.from) || now > minutesOf(shift.until)) return "off"
+  return now < minutesOf(shift.leaveFrom) ? "early" : "late"
+}
 const ARRIVED_KEY = "chaxterlog.arrivedOn"
 const ARRIVED_AT_KEY = "chaxterlog.arrivedAt"
 const CLOCKED_IN_KEY = "chaxterlog.clockedInOn"

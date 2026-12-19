@@ -27,8 +27,19 @@ async function run(input, options = {}) {
       if (name === './config') return config
       if (name === './automation') return {
         readAutomationDiagnostic: () => '{"status":"failed","reason":"fixture diagnostic"}',
-        arrive: async (background) => { calls.push({ action: 'arrive', background }); if (options.error) throw new Error('fixture error'); return options.result ?? { pending: true, updated: 0, launchNotificationScheduled: true, remindersScheduled: true, notificationsScheduled: true } },
-        leave: async () => { calls.push({ action: 'leave' }); return options.result ?? { pending: true, updated: 1, notificationsScheduled: true } },
+        // The location inputs go through the working-hours check; it wraps arrive(true) and leave().
+        scheduledArrive: async () => {
+          calls.push({ action: 'arrive', background: true })
+          if (options.error) throw new Error('fixture error')
+          if (options.outside) return { kind: 'outside', notified: true }
+          return { kind: 'arrived', result: options.result ?? { pending: true, updated: 0, launchNotificationScheduled: true, remindersScheduled: true, notificationsScheduled: true } }
+        },
+        scheduledLeave: async () => {
+          calls.push({ action: 'leave' })
+          if (options.tentative) return { kind: 'tentative', notified: true }
+          return { kind: 'left', result: options.result ?? { pending: true, updated: 1, notificationsScheduled: true } }
+        },
+        remindIfAbsent: async () => { calls.push({ action: 'remind' }); return options.present ? { kind: 'present' } : { kind: 'asked', notified: true } },
       }
       throw new Error('Unexpected import: ' + name)
     },
@@ -113,4 +124,23 @@ test('diagnose returns the last background result without restarting arrival', a
   const h = await run('diagnose')
   assert.equal(h.calls.length, 0)
   assert.match(h.results[0], /fixture diagnostic/)
+})
+
+test('an arrival outside the usual working hours only asks via notification', async () => {
+  const h = await run('ankommen', { outside: true })
+  assert.deepEqual(h.calls, [{ action: 'arrive', background: true }])
+  assert.match(h.results[0], /außerhalb der üblichen Arbeitszeit/)
+})
+
+test('an early departure keeps the activity and reports the delayed question', async () => {
+  const h = await run('gehen', { tentative: true })
+  assert.deepEqual(h.calls, [{ action: 'leave' }])
+  assert.match(h.results[0], /Früher als üblich/)
+})
+
+test('erinnern asks only when no arrival was recorded', async () => {
+  assert.match((await run('erinnern')).results[0], /Erinnerung zum Starten/)
+  const present = await run('erinnern', { present: true })
+  assert.deepEqual(present.calls, [{ action: 'remind' }])
+  assert.match(present.results[0], /schon angekommen/)
 })

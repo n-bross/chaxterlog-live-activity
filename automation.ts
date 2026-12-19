@@ -1,7 +1,7 @@
 import { AbortController, LiveActivity, Notification, Script } from "scripting"
 import {
-  ACTIVITY_NAME, LAST_STATE_KEY, REMINDER_MINUTES, RUNNER_KEY, SHARED, VERSION,
-  arrivedAt, arrivedToday, clearArrival, clockInPending, clockOutPending, markArrived, readToken, withClockIn, type ChaxterState,
+  ACTIVITY_NAME, LAST_STATE_KEY, LEAVE_CONFIRM_MINUTES, REMINDER_MINUTES, RUNNER_KEY, SHARED, VERSION,
+  arrivedAt, shiftPhase, arrivedToday, clearArrival, clockInPending, clockOutPending, markArrived, readToken, withClockIn, type ChaxterState,
 } from "./config"
 
 const AUTOMATION_DIAGNOSTIC_KEY = "chaxterlog.automationDiagnostic.v1"
@@ -150,4 +150,44 @@ export async function leave() {
     Script.createRunSingleURLScheme(Script.name, { clockOut: "1" }),
   )
   return { pending, updated, notificationsScheduled }
+}
+
+// The location automations call these instead of arrive/leave: they check the usual working hours
+// (SHIFTS in config.ts) so a late, early or false location event does not start or end a visit.
+const present = () => arrivedToday() || clockOutPending()
+
+export async function scheduledArrive() {
+  if (shiftPhase() === "off" && !present()) {
+    const notified = await notify(
+      "Bist du in der Arbeit?", "Ankunft außerhalb deiner üblichen Zeiten. Tippen, um ChaxterLog zu starten.",
+      Script.createRunSingleURLScheme(Script.name, { arrive: "1" }),
+    )
+    return { kind: "outside" as const, notified }
+  }
+  // Also cancels a pending "Schon Feierabend?" question: arrive clears this script's notifications.
+  return { kind: "arrived" as const, result: await arrive(true) }
+}
+
+export async function scheduledLeave() {
+  if (shiftPhase() === "early" && present()) {
+    // Keep the visit and the activity; only ask later. A new arrival before then removes the question.
+    await clearReminders()
+    const notified = await notify(
+      "Schon Feierabend?", "Du hast die Arbeit früher als üblich verlassen. Tippen, wenn du wirklich gehst.",
+      Script.createRunSingleURLScheme(Script.name, { leave: "1" }), LEAVE_CONFIRM_MINUTES * 60,
+    )
+    return { kind: "tentative" as const, notified }
+  }
+  return { kind: "left" as const, result: await leave() }
+}
+
+// Optional time automation (e.g. Friday 18:15, Saturday 16:15): a fallback when the location
+// trigger did not fire. It only asks; it never records an arrival by itself.
+export async function remindIfAbsent() {
+  if (present()) return { kind: "present" as const }
+  const notified = await notify(
+    "Schon in der Arbeit?", "Deine Schicht beginnt normalerweise jetzt. Tippen, um ChaxterLog zu starten.",
+    Script.createRunSingleURLScheme(Script.name, { arrive: "1" }),
+  )
+  return { kind: "asked" as const, notified }
 }

@@ -23,12 +23,12 @@ const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve()
 
 function harness({
   active = false, notificationFailure, updateFails = false, endFails = false, startAllowed = false, fetchHangs = false,
-  startError, fetchResponse, onFetch, activities, failingIds = [],
+  startError, fetchResponse, onFetch, activities, failingIds = [], start,
 } = {}) {
   // Shared storage is what the app, the Live Activity and the Shortcuts intent all see; local
   // storage is per host. Production code must use the shared one for every key here.
   const shared = new Map(), local = new Map(), notices = [], updates = [], ends = [], starts = [], requests = [], timers = []
-  const clock = fixedClock()
+  const clock = fixedClock(start)
   let builderLoads = 0, cleanups = 0, activityRunning = active
   const context = vm.createContext({
     exports: {}, console: { log() {} }, Date: clock.Date,
@@ -314,4 +314,81 @@ test('one failing activity does not hide successful updates of the others', asyn
   const h = harness({ activities: [{ id: 'a', state: 'active' }, { id: 'b', state: 'active' }], failingIds: ['a'] })
   assert.equal(await h.automation.updateRunning(h.values.get(h.config.LAST_STATE_KEY)), 1)
   assert.equal(h.updates.length, 2, 'both activities must be attempted')
+})
+
+// 28.11.2026 is a Saturday, 27.11.2026 a Friday, 26.11.2026 a Thursday.
+const at = (day, hours, minutes = 0) => new Date(2026, 10, day, hours, minutes, 0).getTime()
+
+test('shiftPhase follows the usual Friday and Saturday hours', () => {
+  const { config } = harness()
+  const phase = (day, h, m) => config.shiftPhase(new Date(2026, 10, day, h, m))
+  assert.equal(phase(27, 15, 0), 'off')
+  assert.equal(phase(27, 17, 30), 'early')
+  assert.equal(phase(27, 21, 15), 'late')
+  assert.equal(phase(28, 16, 0), 'early')
+  assert.equal(phase(28, 23, 45), 'off')
+  assert.equal(phase(26, 17, 0), 'off', 'Thursday is no usual working day')
+})
+
+test('a scheduled arrival during the shift starts the visit as before', async () => {
+  const h = harness({ start: at(27, 17, 10) })
+  const result = await h.automation.scheduledArrive()
+  assert.equal(result.kind, 'arrived')
+  assert.equal(h.config.arrivedToday(), true)
+  assert.equal(h.config.clockInPending(), true)
+})
+
+test('a scheduled arrival outside the usual hours records nothing and only asks', async () => {
+  const h = harness({ start: at(26, 17, 0) })
+  const result = await h.automation.scheduledArrive()
+  assert.equal(result.kind, 'outside')
+  assert.equal(h.config.arrivedToday(), false)
+  assert.equal(h.starts.length, 0)
+  assert.equal(h.notices.length, 1)
+  assert.equal(h.notices[0].trigger, undefined)
+  assert.match(h.notices[0].tapAction.url, /arrive=1/)
+})
+
+test('an early departure keeps the visit and asks later; arriving again cancels the question', async () => {
+  const h = harness({ start: at(28, 16, 5), active: true })
+  await h.automation.scheduledArrive()
+  h.notices.length = 0
+  const cleanupsBefore = h.cleanups()
+  const result = await h.automation.scheduledLeave()
+  assert.equal(result.kind, 'tentative')
+  assert.equal(h.config.arrivedToday(), true)
+  assert.equal(h.ends.length, 0)
+  assert.equal(h.notices.length, 1)
+  assert.equal(h.notices[0].trigger.timeInterval, 600)
+  assert.match(h.notices[0].tapAction.url, /leave=1/)
+  assert.equal(h.cleanups(), cleanupsBefore + 1)
+  h.clock.advance(5 * 60 * 1000)
+  await h.automation.scheduledArrive()
+  assert.equal(h.cleanups(), cleanupsBefore + 2, 'the new arrival clears the pending question')
+})
+
+test('a departure in the usual end window ends the visit right away', async () => {
+  const h = harness({ start: at(27, 17, 0), active: true })
+  await h.automation.scheduledArrive()
+  h.clock.advance(4 * 60 * 60 * 1000)
+  const result = await h.automation.scheduledLeave()
+  assert.equal(result.kind, 'left')
+  assert.equal(h.config.arrivedToday(), false)
+  assert.equal(h.ends.length, 1)
+})
+
+test('an early departure without a visit is handled like a normal departure', async () => {
+  const h = harness({ start: at(27, 17, 0) })
+  const result = await h.automation.scheduledLeave()
+  assert.equal(result.kind, 'left')
+})
+
+test('remindIfAbsent asks once when no arrival was recorded and stays quiet otherwise', async () => {
+  const h = harness({ start: at(27, 18, 15) })
+  assert.equal((await h.automation.remindIfAbsent()).kind, 'asked')
+  assert.match(h.notices[0].tapAction.url, /arrive=1/)
+  await h.automation.scheduledArrive()
+  h.notices.length = 0
+  assert.equal((await h.automation.remindIfAbsent()).kind, 'present')
+  assert.equal(h.notices.length, 0)
 })

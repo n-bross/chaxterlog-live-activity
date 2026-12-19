@@ -1,5 +1,5 @@
 import { Intent, Script } from "scripting"
-import { arrive, leave, readAutomationDiagnostic } from "./automation"
+import { readAutomationDiagnostic, remindIfAbsent, scheduledArrive, scheduledLeave } from "./automation"
 import { ZEUS_LOG_PARAM } from "./config"
 
 // Use Scripting's "Run Script" action, not "Run Script in App" or "Open URL".
@@ -13,15 +13,35 @@ async function run() {
       message = readAutomationDiagnostic()
     } else if (/^(protokoll|log|zeuslog)$/.test(input)) {
       message = `ZeusX-Aufzeichnung öffnen: ${Script.createRunSingleURLScheme(Script.name, { [ZEUS_LOG_PARAM]: "1" })}`
+    } else if (/^(erinnern|remind)$/.test(input)) {
+      const reminder = await remindIfAbsent()
+      if (reminder.kind === "present") message = "ChaxterLog: Du bist schon angekommen, keine Erinnerung nötig."
+      else message = reminder.notified ? "ChaxterLog: Erinnerung zum Starten geschickt." : "ChaxterLog: Bitte Mitteilungen für Scripting erlauben."
     } else if (/^(gehen|leave|verlassen|depart|departure)$/.test(input)) {
-      const result = await leave()
+      const departure = await scheduledLeave()
+      if (departure.kind === "tentative") {
+        message = departure.notified
+          ? "ChaxterLog: Früher als üblich gegangen. Live Activity bleibt, Nachfrage folgt, falls du nicht zurückkommst."
+          : "ChaxterLog: Früher als üblich gegangen. Live Activity bleibt. Bitte Mitteilungen für Scripting erlauben."
+        Script.exit(Intent.text(message))
+        return
+      }
+      const result = departure.result
       if (result.pending) {
         message = result.notificationsScheduled ? "ChaxterLog: Ausstempeln vorgemerkt, Mitteilung geplant." : "ChaxterLog: Ausstempeln vorgemerkt. Bitte Mitteilungen für Scripting erlauben."
       } else {
         message = "ChaxterLog: Verlassen verarbeitet, keine offene Ausstempelung."
       }
     } else if (/^(ankommen|arrive|arrival)?$/.test(input)) {
-      const result = await arrive(true)
+      const arrival = await scheduledArrive()
+      if (arrival.kind === "outside") {
+        message = arrival.notified
+          ? "ChaxterLog: Ankunft außerhalb der üblichen Arbeitszeit. Mitteilung antippen, um trotzdem zu starten."
+          : "ChaxterLog: Ankunft außerhalb der üblichen Arbeitszeit. Bitte Mitteilungen für Scripting erlauben."
+        Script.exit(Intent.text(message))
+        return
+      }
+      const result = arrival.result
       if (result.activityReady) {
         message = "ChaxterLog: Live Activity gestartet oder aktualisiert."
         if (!result.notificationsScheduled) message += " Bitte Mitteilungen für Scripting erlauben, damit Erinnerungen ankommen."
@@ -35,7 +55,7 @@ async function run() {
         if (result.startError) message += ` Grund: ${result.startError}`
       }
     } else {
-      message = "ChaxterLog: Als Eingabe bitte „ankommen“ oder „gehen“ verwenden."
+      message = "ChaxterLog: Als Eingabe bitte „ankommen“, „gehen“ oder „erinnern“ verwenden."
     }
   } catch (error) {
     message = `ChaxterLog: Hintergrundaktion fehlgeschlagen: ${String(error)}`
